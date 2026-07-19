@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#dbff37" />
+    <meta name="description" content="A tiny top-down formula racing game." />
+    <title>microRacer 3 — Pocket Formula</title>
+  </head>
+  <body>
+    <main id="game" aria-label="microRacer 3 racing game">
+      <canvas id="gameCanvas"></canvas>
+
+      <section id="menu" class="overlay menu-overlay">
+        <div class="menu-copy">
+          <div class="eyebrow"><span></span> Waffle Studios presents</div>
+          <h1>micro<span>Racer</span><b>3</b></h1>
+          <p class="tagline">Pocket-sized. Formula-fast.</p>
+          <div class="feature-row">
+            <span>6 cars</span><i></i><span>3 laps</span><i></i><span>1 champion</span>
+          </div>
+        </div>
+
+        <div class="menu-card">
+          <div id="trackChip" class="track-chip">Grand Prix 01</div>
+          <h2 id="trackName">Garden Ring</h2>
+          <p id="trackDescription">Fast sweepers, one brutal hairpin, and absolutely no room for excuses.</p>
+          <div class="track-picker" aria-label="Choose a circuit">
+            <button class="track-option active" data-track="0"><b>01</b><span>Garden<br>Ring</span><i class="track-map map-garden"></i></button>
+            <button class="track-option" data-track="1"><b>02</b><span>Harbour<br>Loop</span><i class="track-map map-harbour"></i></button>
+            <button class="track-option" data-track="2"><b>03</b><span>Alpine<br>Rush</span><i class="track-map map-alpine"></i></button>
+          </div>
+          <div class="picker-label">Choose your livery</div>
+          <div class="car-picker" aria-label="Choose your car">
+            <button class="paint active" data-color="#dbff37" style="--paint:#dbff37" aria-label="Lime car"></button>
+            <button class="paint" data-color="#ff4f7b" style="--paint:#ff4f7b" aria-label="Pink car"></button>
+            <button class="paint" data-color="#45d9ff" style="--paint:#45d9ff" aria-label="Blue car"></button>
+            <button class="paint" data-color="#ffb238" style="--paint:#ffb238" aria-label="Orange car"></button>
+          </div>
+          <button id="startButton" class="primary-button"><span>Race now</span><kbd>Enter</kbd></button>
+          <p class="controls-copy"><b>WASD / arrows</b> to drive · <b>Space</b> ERS · <b>M</b> sound</p>
+        </div>
+      </section>
+
+      <section id="hud" class="hud hidden" aria-live="polite">
+        <div class="hud-top">
+          <div class="position-block"><strong id="position">1</strong><span>/ 6</span><small>Position</small></div>
+          <div class="lap-block"><small>Lap</small><strong><span id="lap">1</span> / 3</strong></div>
+          <div class="hud-actions"><button id="audioButton" class="icon-button" aria-label="Mute sound">♪</button><button id="pauseButton" class="icon-button" aria-label="Pause game">Ⅱ</button></div>
+        </div>
+        <div class="race-message" id="raceMessage"></div>
+        <div class="hud-bottom">
+          <div class="time-card"><small>Race time</small><strong id="raceTime">00:00.000</strong><span>Best <b id="bestLap">--:--.---</b></span></div>
+          <div class="speed-card"><strong id="speed">0</strong><span>km/h</span></div>
+          <div class="ers-card"><div class="ers-label"><span>ERS <b id="ersState">READY</b></span><strong id="ersPercent">100%</strong></div><div class="meter"><i id="ersFill"></i></div><small>Hold SPACE to deploy</small></div>
+        </div>
+      </section>
+
+      <section id="pause" class="overlay modal-overlay hidden">
+        <div class="modal-card"><div class="eyebrow"><span></span> Yellow flag</div><h2>Race paused</h2><p>Catch your breath. The grid will wait.</p><button id="resumeButton" class="primary-button"><span>Resume</span><kbd>Esc</kbd></button><button id="restartPauseButton" class="text-button">Restart race</button></div>
+      </section>
+
+      <section id="result" class="overlay modal-overlay hidden">
+        <div class="modal-card result-card"><div id="resultEyebrow" class="eyebrow"><span></span> Chequered flag</div><h2 id="resultTitle">Podium finish!</h2><div class="result-position"><strong id="finalPosition">1</strong><span>st</span></div><div class="result-stats"><div><small>Total time</small><b id="finalTime">--:--.---</b></div><div><small>Fastest lap</small><b id="finalBest">--:--.---</b></div></div><button id="raceAgainButton" class="primary-button"><span>Race again</span><kbd>Enter</kbd></button><button id="menuButton" class="text-button">Back to paddock</button></div>
+      </section>
+
+      <div id="touchControls" class="touch-controls hidden">
+        <div class="touch-steer"><button data-touch="left" aria-label="Steer left">←</button><button data-touch="right" aria-label="Steer right">→</button></div>
+        <div class="touch-pedals"><button class="ers-touch" data-touch="boost">ERS</button><button data-touch="brake">▼</button><button class="gas-touch" data-touch="gas">▲</button></div>
+      </div>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
