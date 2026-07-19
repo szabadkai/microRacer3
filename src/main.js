@@ -144,14 +144,19 @@ function buildTrack(controlPoints) {
     p.curvature = Math.abs(wrapAngle(after.angle-before.angle));
     p.turn = Math.sign(wrapAngle(after.angle-before.angle));
     p.racingOffset=-p.turn*Math.min(27,p.curvature*22);
-    p.aiSpeed=Math.max(185,Math.min(520,520-p.curvature*285));
+    p.aiSpeed=Math.max(155,Math.min(520,520-p.curvature*315));
   });
 
   // Smooth the racing line laterally and propagate braking zones backwards.
   const rawOffsets=result.map(p=>p.racingOffset);
   result.forEach((p,i)=>{let sum=0,weight=0;for(let o=-15;o<=15;o++){const w=16-Math.abs(o);sum+=rawOffsets[(i+o+result.length)%result.length]*w;weight+=w;}p.racingOffset=sum/weight;});
   for(let pass=0;pass<4;pass++)for(let i=result.length-1;i>=0;i--){const next=result[(i+1)%result.length];result[i].aiSpeed=Math.min(result[i].aiSpeed,Math.sqrt(next.aiSpeed*next.aiSpeed+2*720*spacing));}
-  return result;
+  // Put the grid at the calmest midpoint of a long straight. Starting directly
+  // after a hairpin makes lap timing fragile and forces the whole field to
+  // negotiate a corner while still sorting itself out.
+  let gridIndex=0,bestStraight=Infinity;
+  for(let i=0;i<result.length;i+=4){let score=0;for(let o=-32;o<=32;o+=8)score+=result[(i+o+result.length)%result.length].curvature;if(score<bestStraight){bestStraight=score;gridIndex=i;}}
+  return [...result.slice(gridIndex),...result.slice(0,gridIndex)];
 }
 
 let track = buildTrack(activeTrack.points);
@@ -223,6 +228,14 @@ function nearestTrack(x, y, hint = 0, radius = 80) {
   return { index: best, distance: Math.sqrt(bestDist), point: track[best] };
 }
 
+const DRIVER_PROFILES = [
+  {name:'Vega',pace:1.01,aggression:.88,braking:1.04,consistency:.98,overtake:.92,ers:.9},
+  {name:'Mako',pace:.985,aggression:.96,braking:.98,consistency:.94,overtake:1,ers:.96},
+  {name:'Nova',pace:.972,aggression:.68,braking:1.07,consistency:1,overtake:.7,ers:.72},
+  {name:'Rook',pace:.96,aggression:.82,braking:.94,consistency:.9,overtake:.84,ers:.84},
+  {name:'Pip',pace:.945,aggression:.58,braking:1.02,consistency:.86,overtake:.6,ers:.64}
+];
+
 class Car {
   constructor(grid, color, isPlayer = false) {
     const gridGap = 11;
@@ -232,8 +245,58 @@ class Car {
     this.heading = start.angle; this.speed = 0; this.steer = 0; this.color = color; this.isPlayer = isPlayer;
     this.progress = (track.length-grid*gridGap)%track.length; this.prevProgress = this.progress; this.lap = 0; this.finished = false; this.finishTime = 0; this.hasStarted = grid===0; this.passedHalf=false;
     this.ers = 100; this.lapStarted = 0; this.bestLap = Infinity; this.lapTimes = []; this.grid = grid;
-    this.aiSkill = [1,.985,.972,.958,.946,.936][grid]; this.aiOffset = (grid%2 ? -1 : 1)*(12+grid*2); this.aiTargetOffset=this.aiOffset;
-    this.wheelPhase = 0; this.drafting = false; this.offTrack = false; this.wasOffTrack=false; this.wasBoosting=false; this.stuckTimer=0; this.collisionSoundCooldown=0; this.number=[7,11,24,33,4,88][grid];
+    this.driver=isPlayer?null:DRIVER_PROFILES[grid-1];this.aiOffset=(grid%2?-1:1)*(12+grid*2);this.aiTargetOffset=this.aiOffset;this.aiThrottle=0;this.aiBrake=0;this.aiIntent='start';this.aiIntentTimer=1.2+grid*.08;this.aiPhase=grid*1.713;
+    this.wheelPhase = 0; this.drafting = false; this.offTrack = false; this.wasOffTrack=false; this.wasBoosting=false; this.stuckTimer=0; this.collisionSoundCooldown=0;this.number=[7,11,24,33,4,88][grid];
+  }
+
+  signedProgressTo(other){let delta=other.progress-this.progress+(other.lap-this.lap)*track.length;if(delta>track.length*.5)delta-=track.length;if(delta<-track.length*.5)delta+=track.length;return delta;}
+  trackOffsetAt(point){return(this.x-point.x)*point.nx+(this.y-point.y)*point.ny;}
+
+  calculateAIControls(dt,near){
+    const profile=this.driver,currentOffset=this.trackOffsetAt(near.point),traffic=[];
+    for(const other of cars){if(other===this)continue;const delta=this.signedProgressTo(other);if(Math.abs(delta)>58)continue;const otherPoint=track[other.progress],offset=(other.x-otherPoint.x)*otherPoint.nx+(other.y-otherPoint.y)*otherPoint.ny;traffic.push({car:other,delta,offset});}
+    const aheadCars=traffic.filter(item=>item.delta>0).sort((a,b)=>a.delta-b.delta),carAhead=aheadCars[0]||null;
+    const alongside=traffic.find(item=>Math.abs(item.delta)<9&&Math.abs(item.offset-currentOffset)<40);
+
+    const passingZone=near.point.curvature<.14&&track[(this.progress+34)%track.length].curvature<.2;
+    this.aiIntentTimer-=dt;
+    if(!passingZone&&(this.aiIntent==='attack'||this.aiIntent==='defend'))this.aiIntentTimer=0;
+    const baseLane=Math.sin(elapsed*.24+this.aiPhase)*(1-profile.consistency)*18;
+    if(this.aiIntentTimer<=0){
+      this.aiIntent='race';this.aiTargetOffset=baseLane;
+      if(alongside&&passingZone){this.aiIntent='side-by-side';this.aiTargetOffset=Math.max(-50,Math.min(50,currentOffset+(currentOffset>=alongside.offset?26:-26)-near.point.racingOffset));this.aiIntentTimer=.56;}
+      else if(alongside){this.aiIntent='hold';const safeAbsolute=currentOffset>=alongside.offset?42:-42;this.aiTargetOffset=Math.max(-52,Math.min(52,safeAbsolute-near.point.racingOffset));this.aiIntentTimer=.28;}
+      else if(passingZone&&carAhead&&carAhead.delta<34&&this.speed>carAhead.car.speed-35){
+        const laneOptions=[-46,46].map(offset=>{let score=0;for(const item of traffic){if(item.delta>-12&&item.delta<46){const clearance=Math.abs(item.offset-(track[(this.progress+Math.max(0,item.delta|0))%track.length].racingOffset+offset));if(clearance<42)score-=5.5-clearance/8;}}score+=offset===Math.sign(-carAhead.offset||1)*46 ? .6 : 0;score-=Math.abs(offset-currentOffset)*.006;return{offset,score};}).sort((a,b)=>b.score-a.score);
+        if(laneOptions[0].score>-2.2&&profile.overtake>.62){this.aiIntent='attack';this.aiTargetOffset=laneOptions[0].offset;this.aiIntentTimer=.75+(.2/profile.aggression);}
+        else{this.aiIntent='follow';this.aiTargetOffset=Math.max(-32,Math.min(32,carAhead.offset-near.point.racingOffset));this.aiIntentTimer=.38;}
+      }else{
+        const behind=traffic.find(item=>item.delta<0&&item.delta>-30);
+        if(passingZone&&behind&&profile.aggression>.78){this.aiIntent='defend';this.aiTargetOffset=near.point.turn?near.point.turn*25:Math.sign(behind.offset||1)*22;this.aiIntentTimer=.7;}
+        else this.aiIntentTimer=.45+profile.consistency*.45;
+      }
+    }
+    if(this.offTrack){this.aiIntent='recover';this.aiTargetOffset=0;}
+    const laneResponse=1.5+profile.aggression*.8;this.aiOffset+=(this.aiTargetOffset-this.aiOffset)*Math.min(1,dt*laneResponse);
+
+    const curveFactor=track[(this.progress+18)%track.length].curvature;
+    const look=this.offTrack?8:Math.max(12,Math.floor(11+this.speed*(curveFactor>.3 ? .027 : .041)));
+    const target=track[(this.progress+look)%track.length],racingOffset=this.offTrack?0:Math.max(-55,Math.min(55,target.racingOffset+this.aiOffset));
+    const tx=target.x+target.nx*racingOffset,ty=target.y+target.ny*racingOffset,diff=wrapAngle(Math.atan2(ty-this.y,tx-this.x)-this.heading);
+    const currentLine=this.offTrack?0:near.point.racingOffset+this.aiOffset,lateralError=currentOffset-currentLine,feedForward=target.turn*Math.min(.34,target.curvature*.3);
+    let trafficAvoidance=0;
+    for(const item of traffic){if(item.delta<-6||item.delta>25)continue;const gap=Math.hypot(item.car.x-this.x,item.car.y-this.y);if(gap<90){const side=Math.sign(item.offset-currentOffset)||1;trafficAvoidance-=side*(1-gap/90)*(passingZone ? .82 : .42);}}
+    const steering=Math.max(-1,Math.min(1,diff*(this.offTrack?3.4:2.8)-lateralError*(this.offTrack ? .011 : .007)+feedForward+trafficAvoidance));
+
+    let targetSpeed=track[(this.progress+4)%track.length].aiSpeed*profile.pace;
+    targetSpeed*=1+(1-profile.consistency)*.035*Math.sin(elapsed*.7+this.aiPhase);
+    if(this.offTrack||Math.abs(diff)>1.12)targetSpeed=near.distance>TRACK_WIDTH*.62?72:120;
+    if(carAhead){const gap=carAhead.delta*near.point.spacing,safeGap=34+this.speed*.115,laneGap=Math.abs(carAhead.offset-currentOffset);if(laneGap<39&&gap<165){const trafficSpeed=carAhead.car.speed+(gap-safeGap)*1.25;targetSpeed=Math.min(targetSpeed,Math.max(90,trafficSpeed));}}
+    const speedError=targetSpeed-this.speed,rawThrottle=Math.max(0,Math.min(1,.22+speedError/58)),rawBrake=Math.max(0,Math.min(1,-speedError/72*profile.braking));
+    const response=5.5+profile.consistency*2;this.aiThrottle+=(rawThrottle-this.aiThrottle)*Math.min(1,dt*response);this.aiBrake+=(rawBrake-this.aiBrake)*Math.min(1,dt*(response+2));
+    if(this.aiBrake>.08)this.aiThrottle*=Math.max(0,1-this.aiBrake*2.4);
+    const boosting=target.curvature<.13&&this.ers>32+(1-profile.ers)*35&&this.speed>350&&this.aiBrake<.05&&(this.aiIntent==='attack'||(!carAhead&&profile.ers>.78));
+    return{throttle:this.aiThrottle,brake:this.aiBrake,steering,boosting};
   }
 
   update(dt) {
@@ -250,31 +313,7 @@ class Car {
       brake = keys.has('ArrowDown') || keys.has('KeyS') || touch.brake ? 1 : 0;
       steerInput = (keys.has('ArrowRight') || keys.has('KeyD') || touch.right ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('KeyA') || touch.left ? 1 : 0);
       boosting = (keys.has('Space') || touch.boost) && this.ers > 1 && throttle;
-    } else {
-      let carAhead=null,aheadDistance=Infinity;
-      for(const other of cars){if(other===this)continue;const relative=(other.progress-this.progress+track.length)%track.length;if(relative>0&&relative<34&&relative<aheadDistance){aheadDistance=relative;carAhead=other;}}
-      const normalLane=((this.grid%3)-1)*9;
-      if(carAhead&&aheadDistance<25&&Math.abs(carAhead.speed-this.speed)<105){
-        const otherSide=((carAhead.x-near.point.x)*near.point.nx+(carAhead.y-near.point.y)*near.point.ny)>0;
-        this.aiTargetOffset=otherSide?-43:43;
-      }else this.aiTargetOffset=normalLane;
-      this.aiOffset+=(this.aiTargetOffset-this.aiOffset)*Math.min(1,dt*2.2);
-      const look = Math.max(14, Math.floor(12+this.speed*.038));
-      const target = track[(this.progress+look)%track.length];
-      const racingOffset=this.offTrack?0:target.racingOffset+this.aiOffset;
-      const tx = target.x+target.nx*racingOffset, ty = target.y+target.ny*racingOffset;
-      let diff = wrapAngle(Math.atan2(ty-this.y,tx-this.x)-this.heading);
-      const currentLine=this.offTrack?0:near.point.racingOffset+this.aiOffset;
-      const lateralError=(this.x-near.point.x)*near.point.nx+(this.y-near.point.y)*near.point.ny-currentLine;
-      const feedForward=target.turn*Math.min(.32,target.curvature*.28);
-      steerInput = Math.max(-1, Math.min(1, diff*2.75-lateralError*.0065+feedForward));
-      let targetSpeed=track[(this.progress+5)%track.length].aiSpeed*this.aiSkill;
-      if(this.offTrack||Math.abs(diff)>1.15)targetSpeed=135;
-      if(carAhead&&aheadDistance<17)targetSpeed=Math.min(targetSpeed,carAhead.speed+6);
-      throttle=this.speed < targetSpeed-10 ? 1 : (this.speed < targetSpeed+5 ? .28 : 0);
-      brake=this.speed>targetSpeed+15?Math.min(1,.28+(this.speed-targetSpeed)/105):0;
-      boosting=target.curvature<.16&&this.ers>42&&this.speed>370&&!carAhead;
-    }
+    } else {const controls=this.calculateAIControls(dt,near);throttle=controls.throttle;brake=controls.brake;steerInput=controls.steering;boosting=controls.boosting;}
 
     const speedRatio = Math.min(Math.abs(this.speed)/480, 1);
     this.steer += (steerInput-this.steer) * Math.min(1, dt*10);
@@ -286,10 +325,11 @@ class Car {
     if (boosting && !this.offTrack) { acceleration += 380; maxSpeed = 580; this.ers = Math.max(0, this.ers-dt*27); }
     else this.ers = Math.min(100, this.ers+dt*(brake ? 14 : 4.2));
     if (throttle) this.speed += acceleration*dt*(1-Math.max(0,this.speed)/maxSpeed*.55);
-    if (brake) this.speed -= (this.speed > 0 ? 760 : 300)*dt;
+    if (brake) this.speed -= (this.speed > 0 ? 760 : 300)*brake*dt;
+    if(!this.isPlayer&&this.speed<0)this.speed=0;
     this.speed *= Math.pow(this.offTrack ? .973 : .996, dt*60);
     this.speed = Math.max(-105, Math.min(maxSpeed, this.speed));
-    if(!this.isPlayer){this.stuckTimer=this.speed<38&&throttle>.5?this.stuckTimer+dt:Math.max(0,this.stuckTimer-dt*2);if(this.stuckTimer>1.5){this.x+=(near.point.x-this.x)*.7;this.y+=(near.point.y-this.y)*.7;this.heading=near.point.angle;this.speed=105;this.stuckTimer=0;}}
+    if(!this.isPlayer){if(this.offTrack&&near.distance>TRACK_WIDTH*.6){this.x+=(near.point.x-this.x)*dt*.42;this.y+=(near.point.y-this.y)*dt*.42;}this.stuckTimer=this.speed<38&&throttle>.5?this.stuckTimer+dt:Math.max(0,this.stuckTimer-dt*2);if(this.stuckTimer>1.5){this.x+=(near.point.x-this.x)*.7;this.y+=(near.point.y-this.y)*.7;this.heading=near.point.angle;this.speed=105;this.stuckTimer=0;}}
     if(this.isPlayer&&boosting&&!this.wasBoosting)audio.boost();
     this.wasBoosting=boosting;
     if (this.offTrack && Math.abs(this.speed)>170 && Math.random()<dt*28) spawnParticle(this.x,this.y,'grass');
@@ -316,10 +356,11 @@ class Car {
     for (const other of cars) {
       if (other===this) continue;
       const dx=other.x-this.x,dy=other.y-this.y,d=Math.hypot(dx,dy);
-      if (d<31 && d>0) { const push=(31-d)*.28; this.x-=dx/d*push;this.y-=dy/d*push;this.speed*=.985;if(this.isPlayer){shake=Math.max(shake,4);if(this.collisionSoundCooldown<=0){audio.hit();this.collisionSoundCooldown=.22;}} }
+      if (d<31 && d>0) { const push=(31-d)*.28,newContact=this.collisionSoundCooldown<=0;this.x-=dx/d*push;this.y-=dy/d*push;this.speed*=.985;if(newContact)this.collisionSoundCooldown=.22;if(this.isPlayer){shake=Math.max(shake,4);if(newContact)audio.hit();} }
       if (d<115 && d>35 && Math.abs(wrapAngle(Math.atan2(dy,dx)-this.heading))<.24 && other.speed>this.speed*.75) this.drafting=true;
     }
     if(this.drafting) this.speed+=.45;
+    if(!this.isPlayer){const point=track[this.progress],offset=this.trackOffsetAt(point),limit=TRACK_WIDTH*.42;if(Math.abs(offset)>limit){const correction=(Math.abs(offset)-limit)*.92*Math.sign(offset);this.x-=point.nx*correction;this.y-=point.ny*correction;this.speed*=.992;}}
   }
 
   draw() {
